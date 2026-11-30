@@ -30,4 +30,5 @@ Single suites: `npm run test:audit` (audit on the working tree), `npm run test:u
 | `audit/f*.test.ts` | findings, red on `v-initial` |
 | `audit/r*.test.ts` | suspicions examined and refuted |
 | `audit/sim-conformance.test.ts` | one check per documented rule the simulator follows |
+| `audit/x1-inventory-snapshot.test.ts` | a stock reconciliation query against an external inventory snapshot (assumed schema) |
 | `audit/out/` | traces written by the tests (ignored by git) |

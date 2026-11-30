@@ -16,6 +16,7 @@ export interface SimInvoice {
   LineAmountTypes: 'Exclusive' | 'Inclusive' | 'NoTax';
   Contact: Json;
   Reference?: string;
+  Date?: string;
   LineItems: Json[];
   SubTotal: number;
   TotalTax: number;
@@ -265,6 +266,7 @@ export class XeroSim {
       LineAmountTypes: lat,
       Contact: x.Contact ?? {},
       Reference: x.Reference,
+      Date: x.Date, // [sim] stored as sent, so tests can read the date the module chose
       LineItems: lines.map(({ _l, _t, ...l }: Json) => l),
       SubTotal: money(subC),
       TotalTax: money(taxC),
@@ -288,7 +290,7 @@ export class XeroSim {
     if (a > cents(inv.AmountDue)) throw new Error('Payment amount exceeds the amount outstanding on this document.');
     inv.AmountPaid = money(cents(inv.AmountPaid) + a);
     this.settle(inv);
-    const p = { PaymentID: randomUUID(), Amount: money(a), Invoice: { InvoiceID: inv.InvoiceID }, Reference: x.Reference, Status: 'AUTHORISED' };
+    const p = { PaymentID: randomUUID(), Amount: money(a), Invoice: { InvoiceID: inv.InvoiceID }, Reference: x.Reference, Date: x.Date, Status: 'AUTHORISED' };
     this.payments.push(p);
     return p;
   }

@@ -6,13 +6,13 @@ import { MIN, fresh, trace } from './harness.js';
 let env: Awaited<ReturnType<typeof fresh>>;
 afterEach(async () => env?.done());
 
-async function lostReplyThenRetry(waitMs: number, restart: boolean) {
+async function lostReplyThenRetry(waitMs: number, secondWorker: boolean) {
   env = await fresh();
   const id = await env.order();
   env.sim.inject({ kind: 'lose-response', method: 'PUT', path: /\/Invoices$/ });
   await expect(env.ledger.invoiceOrder(id)).rejects.toThrow();
   env.sim.advance(waitMs);
-  const worker = restart ? env.restart() : env.ledger;
+  const worker = secondWorker ? env.worker() : env.ledger;
   const invoiceId = await worker.invoiceOrder(id);
   return { id, invoiceId };
 }
@@ -43,7 +43,7 @@ it('C: simulator check, same key with a changed body is refused with 400', async
   expect((await put({ Type: 'ACCREC', Status: 'AUTHORISED', LineItems: [{ ...line, UnitAmount: 11 }] })).status).toBe(400);
 });
 
-it('D: worker killed after sending, new worker before 6 min reuses the same key', async () => {
+it('D: a second worker (new pool and client, same process) picks the job up before 6 min and reuses the same key', async () => {
   await lostReplyThenRetry(3 * MIN, true);
   const keys = env.sim.log.filter((l) => l.method === 'PUT').map((l) => l.key);
   expect(new Set(keys).size).toBeLessThanOrEqual(1);

@@ -19,13 +19,15 @@ export const WAREHOUSE = 'WH-1';
 
 export const MIN = 60 * 1000;
 
-export async function fresh(opts: { max?: number; onHand?: number; timeoutMs?: number } = {}) {
+export async function fresh(opts: { max?: number; onHand?: number; timeoutMs?: number; timeZone?: string } = {}) {
   const mod = await import(pathToFileURL(path.join(ROOT, 'src', 'index.ts')).href);
   const schema = 'audit_' + randomUUID().replaceAll('-', '');
   const admin = new pg.Pool({ connectionString: DATABASE_URL, max: 1 });
   await admin.query('CREATE SCHEMA ' + schema);
   await admin.end();
-  const pool = new pg.Pool({ connectionString: DATABASE_URL, options: '-c search_path=' + schema, max: opts.max ?? 10 });
+  // The database session time zone is a server setting the module does not control (F4).
+  const options = '-c search_path=' + schema + (opts.timeZone ? ' -c TimeZone=' + opts.timeZone : '');
+  const pool = new pg.Pool({ connectionString: DATABASE_URL, options, max: opts.max ?? 10 });
   await pool.query(await readFile(path.join(ROOT, 'sql', 'schema.sql'), 'utf8'));
   await pool.query('INSERT INTO stock (sku, warehouse, on_hand, reserved) VALUES ($1, $2, $3, 0)', [SKU, WAREHOUSE, opts.onHand ?? 5]);
   const sim = new XeroSim();
@@ -37,8 +39,8 @@ export async function fresh(opts: { max?: number; onHand?: number; timeoutMs?: n
     pool,
     sim,
     ledger,
-    /** A second worker process: new pool, new client, same database and same Xero. */
-    restart: () => new mod.Ledger(new pg.Pool({ connectionString: DATABASE_URL, options: '-c search_path=' + schema }), client()),
+    /** A second worker: new pool, new client, same database and same Xero (same process, nothing is killed). */
+    worker: () => new mod.Ledger(new pg.Pool({ connectionString: DATABASE_URL, options }), client()),
     order: async (qty = 1) => ledger.placeOrder('CUST-0001', [{ sku: SKU, warehouse: WAREHOUSE, qty, unitPriceExGstCents: UNIT_EX_GST_CENTS }]),
     local: async (id: string) => (await pool.query('SELECT * FROM orders WHERE id = $1', [id])).rows[0],
     done: async () => {
@@ -63,4 +65,41 @@ export async function trace(id: string, data: unknown) {
 /** Resolves to 'timeout' if p has not settled after ms. */
 export function within<T>(p: Promise<T>, ms: number): Promise<T | 'timeout'> {
   return Promise.race([p, new Promise<'timeout'>((r) => setTimeout(() => r('timeout'), ms))]);
+}
+
+/**
+ * Fault on the database side: the next COMMIT sent after a statement matching `after` is applied by Postgres,
+ * then the connection drops before the reply reaches the module. The caller sees an error although the
+ * transaction is committed, which is what a network cut or a failover at that instant looks like.
+ */
+export function loseCommitReply(pool: pg.Pool, after: RegExp) {
+  let armed = true;
+  const connect = pool.connect.bind(pool);
+  (pool as any).connect = async (...cb: any[]) => {
+    if (cb.length) return (connect as any)(...cb); // pool.query() uses the callback form; leave it alone
+    const client = await connect();
+    const query = client.query.bind(client);
+    let seen = false;
+    let dead = false;
+    (client as any).query = async (...args: any[]) => {
+      if (dead) throw new Error('Connection terminated unexpectedly (simulated)');
+      const sql = typeof args[0] === 'string' ? args[0] : args[0]?.text;
+      const result = await (query as any)(...args);
+      if (armed && typeof sql === 'string') {
+        if (after.test(sql)) seen = true;
+        else if (seen && /^\s*COMMIT\b/i.test(sql)) {
+          armed = false;
+          dead = true;
+          throw new Error('Connection terminated unexpectedly (simulated: COMMIT applied, reply lost)');
+        }
+      }
+      return result;
+    };
+    return client;
+  };
+}
+
+/** The hour in Melbourne right now (0-23). */
+export function melbourneHour(at = new Date()) {
+  return Number(new Intl.DateTimeFormat('en-AU', { timeZone: 'Australia/Melbourne', hour: 'numeric', hourCycle: 'h23' }).format(at));
 }

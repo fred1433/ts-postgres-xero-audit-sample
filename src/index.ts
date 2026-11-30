@@ -96,7 +96,8 @@ export class Ledger {
       unlocked = true;
       return result;
     } finally {
-      // Closing a failed session releases its advisory lock, including after a network error.
+      // Destroying a failed connection ends its session and so releases the advisory lock. If the network is cut,
+      // the server releases it only once it notices the dead session (TCP keepalive); see "Limit of the fix", F3.
       connection.release(!unlocked);
     }
   }

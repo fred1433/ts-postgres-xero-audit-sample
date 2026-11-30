@@ -84,7 +84,7 @@ SELECT order_id, kind, amount_cents FROM pending_settlements;
 | Why the module's own tests missed it | the fake Xero always answers immediately. |
 | Detectability | Medium: visible in `pg_stat_activity` if someone looks. |
 | Fix | Call Xero outside any transaction (a per-order advisory lock still serialises jobs on the same order), with `AbortSignal.timeout` (30 s by default). The outbox row in `pending_settlements` is committed before the call, so nothing is lost on timeout. |
-| Limit of the fix | The advisory lock lives on a session, so each call still holds one pooled connection until it ends or times out. Many hung calls at once can still exhaust a small pool; the timeout bounds it. Session advisory locks also need a direct or session-mode connection, not a transaction-mode pooler. A lease column on the outbox row would remove both; not done here. |
+| Limit of the fix | The advisory lock lives on a session, so each call still holds one pooled connection until it ends or times out. Many hung calls at once can still exhaust a small pool; the timeout bounds it. Session advisory locks also need a direct or session-mode connection, not a transaction-mode pooler. A lease column on the outbox row would remove both; not done here. If the network to Postgres is cut during a call, the server frees that order's advisory lock only when it notices the session is gone (TCP keepalive: about two hours with Linux defaults); until then, retries for that order wait on the lock, with no timeout. `tcp_keepalives_idle` or `lock_timeout` on the connection would bound that wait; neither is set or tested here. |
 | Guardrail | F3 tests in CI. |
 
 ```sql
@@ -124,11 +124,7 @@ A Postgres transaction cannot make an external call atomic. What makes this safe
 | R4 | A partial payment closes the invoice locally | Both sides stay `AUTHORISED` with the same amount due; an over-payment is refused before reaching Xero. | `audit/r4-partial-payment-and-retries.test.ts` |
 | R5 | A 429 loses or duplicates a payment | Nothing is posted, the outbox row stays pending, the retry posts once. | same file |
 
-Observation (not a defect): after a Xero 500 the same key replays the cached error for up to 6 minutes, as Xero documents; the module then creates exactly one invoice. Xero suggests a GET and then a new key; the module keeps the same key, which is slower but still protects a request Xero may still be processing.
-
-## Test counts
-
-The audit suite has 35 tests: 19 scenarios on the module (8 of them are the findings' reproductions), 13 checks that the simulator follows the quoted Xero rules, 1 control with a deliberately broken reservation (R2), and 2 checks of the day-one reconciliation queries on synthetic rows. `scripts/judge.test.mjs` checks the verifier itself: a run where the finding tests did not load is a failure, not a pass.
+Observation (not a defect): after a Xero 500 the same key replays the cached error for up to 6 minutes, as Xero documents; the module then creates exactly one invoice. Xero suggests a GET and then a new key; the module keeps the same key, which is slower but still protects a request Xero may still be processing. With the fix, every key is stable (the order id for an invoice, the job id for a payment or a credit), so a retry after the 6 minutes sends the same key again, which Xero asks to avoid ("never repeat an idempotency key"); the GET by number or by Reference runs before every PUT, so a document Xero already holds is found, not created again.
 
 ## Not examined
 

@@ -7,6 +7,9 @@ const line = (amount: number) => ({ Quantity: 1, UnitAmount: amount, TaxType: 'O
 const invoice = (extra: object = {}) => ({ Type: 'ACCREC', Status: 'AUTHORISED', Contact: { ContactID: 'c' }, LineItems: [line(100)], ...extra });
 const put = (sim: XeroSim, path: string, body: unknown, key?: string, query = '') =>
   sim.fetch(`${BASE}/${path}${query}`, { method: 'PUT', headers: key ? { 'Idempotency-Key': key } : {}, body: JSON.stringify(body) });
+const get = async (sim: XeroSim, path: string, where?: string) =>
+  (await sim.fetch(`${BASE}/${path}${where ? '?where=' + encodeURIComponent(where) : ''}`, { method: 'GET' })).json();
+const credit = (extra: object = {}) => ({ Type: 'ACCRECCREDIT', Status: 'AUTHORISED', Contact: { ContactID: 'c' }, LineItems: [line(10)], ...extra });
 
 it('key replay within 6 minutes returns the cached response, no second invoice', async () => {
   const sim = new XeroSim();
@@ -102,4 +105,37 @@ it('credit note must be AUTHORISED to be allocated; ACCRECCREDIT number unique',
   const r = await put(sim, `CreditNotes/${draft.CreditNoteID}/Allocations`, { Amount: 5, Invoice: { InvoiceID: sim.invoices[0]!.InvoiceID } });
   expect(r.status).toBe(400);
   expect((await put(sim, 'CreditNotes', { Type: 'ACCRECCREDIT', CreditNoteNumber: 'CN-1', Status: 'AUTHORISED', LineItems: [line(10)] })).status).toBe(400);
+});
+
+it('Payments: where=Reference="..." returns only the payments with that Reference', async () => {
+  const sim = new XeroSim();
+  await put(sim, 'Invoices', invoice());
+  const id = sim.invoices[0]!.InvoiceID;
+  await put(sim, 'Payments', { Invoice: { InvoiceID: id }, Amount: 10, Reference: 'INV-0001' });
+  await put(sim, 'Payments', { Invoice: { InvoiceID: id }, Amount: 20, Reference: 'other' });
+  const found = (body: any) => body.Payments.map((p: any) => [p.Reference, p.Amount]);
+  // the documented form, then the == form the module sends
+  expect(found(await get(sim, 'Payments', 'Reference="INV-0001"'))).toEqual([['INV-0001', 10]]);
+  expect(found(await get(sim, 'Payments', 'Reference=="INV-0001"'))).toEqual([['INV-0001', 10]]);
+  expect(found(await get(sim, 'Payments', 'Reference="none"'))).toEqual([]);
+});
+
+it('CreditNotes: an ACCRECCREDIT keeps its Reference, and where=Reference="..." finds it', async () => {
+  const sim = new XeroSim();
+  await put(sim, 'CreditNotes', credit({ CreditNoteNumber: 'CN-0001', Reference: 'other' }));
+  await put(sim, 'CreditNotes', credit({ CreditNoteNumber: 'CN-0002', Reference: 'CN-0002' }));
+  const body = await get(sim, 'CreditNotes', 'Reference="CN-0002"');
+  expect(body.CreditNotes.map((c: any) => [c.CreditNoteNumber, c.Reference])).toEqual([['CN-0002', 'CN-0002']]);
+});
+
+it('GET CreditNotes (list) returns each credit note with its Allocations', async () => {
+  const sim = new XeroSim();
+  await put(sim, 'Invoices', invoice({ InvoiceNumber: 'INV-0001' }));
+  await put(sim, 'CreditNotes', credit({ CreditNoteNumber: 'CN-0002' }));
+  const cn = sim.creditNotes[0]!;
+  await put(sim, `CreditNotes/${cn.CreditNoteID}/Allocations`, { Amount: 10, Date: '2026-12-01', Invoice: { InvoiceID: sim.invoices[0]!.InvoiceID } });
+  const [listed] = (await get(sim, 'CreditNotes')).CreditNotes;
+  expect(listed.Allocations).toHaveLength(1);
+  expect(listed.Allocations[0]).toMatchObject({ Amount: 10, Date: '2026-12-01', Invoice: { InvoiceID: sim.invoices[0]!.InvoiceID, InvoiceNumber: 'INV-0001' } });
+  expect(listed.Allocations[0].AllocationID).toEqual(expect.any(String));
 });

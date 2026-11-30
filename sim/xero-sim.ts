@@ -338,7 +338,8 @@ export class XeroSim {
     if (cents(cn.RemainingCredit) === 0) cn.Status = 'PAID';
     inv.AmountCredited = money(cents(inv.AmountCredited) + a);
     this.settle(inv);
-    const alloc = { AllocationID: randomUUID(), Amount: money(a), Invoice: { InvoiceID: inv.InvoiceID } };
+    // [doc] GET CreditNotes example: Allocations carry AllocationID, Amount, Date and Invoice { InvoiceID, InvoiceNumber }.
+    const alloc = { AllocationID: randomUUID(), Amount: money(a), Date: x.Date, Invoice: { InvoiceID: inv.InvoiceID, InvoiceNumber: inv.InvoiceNumber } };
     cn.Allocations.push(alloc);
     return alloc;
   }
@@ -350,7 +351,7 @@ export class XeroSim {
   }
 }
 
-// [doc] Payments and CreditNotes: `where=Reference="..."`. [sim] only this equality filter is modelled.
+// [doc] Payments and CreditNotes: optimised filter `where=Reference="..."` (sim/SOURCES.md). [sim] only this equality filter is modelled.
 function whereRef<T extends Json>(list: T[], url: URL): T[] {
   const m = /Reference\s*==?\s*"([^"]*)"/.exec(url.searchParams.get('where') ?? '');
   return m ? list.filter((x) => x.Reference === m[1]) : list;

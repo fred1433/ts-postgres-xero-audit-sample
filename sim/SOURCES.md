@@ -20,6 +20,11 @@ Each `[doc]` rule in `xero-sim.ts` comes from one of these pages. `[sim]` rules 
 | Batch errors | "If you have a validation error in any of your objects you will receive a HTTP 200 status code (rather than HTTP 400) if you are using the summarizeErrors parameter" | https://developer.xero.com/documentation/api/accounting/requests-and-responses |
 | Payment cap | Amount "Must be less than or equal to the outstanding amount owing on the invoice" | https://developer.xero.com/documentation/api/accounting/payments |
 | Credit note number | CreditNoteNumber, ACCRECCREDIT: "Unique alpha numeric code identifying credit note" | https://developer.xero.com/documentation/api/accounting/creditnotes |
+| Payments by Reference | Optimised filter on Payments: field `Reference`, operator `equals`, query `where=Reference="INV-0001"` | https://developer.xero.com/documentation/api/accounting/payments |
+| Credit note Reference | Reference: "ACCRECCREDIT only – additional reference number". Optimised filter on CreditNotes: field `Reference`, operator `equals`, query `where=Reference="CN-0002"` | https://developer.xero.com/documentation/api/accounting/creditnotes |
+| Allocations in the list | "Example response for GET CreditNotes (without paging)": each credit note carries `Allocations`, each with `AllocationID`, `Amount`, `Date` and `Invoice` (`InvoiceID`, `InvoiceNumber`) | https://developer.xero.com/documentation/api/accounting/creditnotes |
 | Credit note allocation | "Credit notes must have a Status of AUTHORISED to be available for allocation." "You cannot create and allocate a credit note in a single call." | https://developer.xero.com/documentation/api/accounting/creditnotes |
 
-Not found in the docs and therefore marked `[sim]`: the exact wording of validation messages, and the cap of an allocation by `RemainingCredit`.
+Not found in the docs and therefore marked `[sim]`: the exact wording of validation messages, the cap of an allocation by `RemainingCredit`, and any `where` filter other than equality on `Reference` (Payments, CreditNotes) or on `InvoiceNumber`, `Reference` and `Status` (Invoices).
+
+The three rows on `Reference` and `Allocations` are what the fix relies on: a retried job finds its payment or credit note by `Reference`, and the credit note's allocation in the same answer. Each has its check in `audit/sim-conformance.test.ts`.

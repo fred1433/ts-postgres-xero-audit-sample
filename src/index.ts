@@ -82,17 +82,35 @@ export class Ledger {
     });
   }
 
+  /** Runs work on one connection holding the per-order advisory lock, outside any transaction. */
+  private async exclusive<T>(id: string, work: (connection: PoolClient) => Promise<T>) {
+    const connection = await this.pool.connect();
+    let unlocked = false;
+    try {
+      await connection.query('SELECT pg_advisory_lock(hashtextextended($1, 0))', [id]);
+      const result = await work(connection);
+      await connection.query('SELECT pg_advisory_unlock(hashtextextended($1, 0))', [id]);
+      unlocked = true;
+      return result;
+    } finally {
+      // Closing a failed session releases its advisory lock, including after a network error.
+      connection.release(!unlocked);
+    }
+  }
+
   async invoiceOrder(id: string): Promise<string> {
-    return this.transaction(async db => {
-      const order = await this.lockOrder(db,id);
+    return this.exclusive(id, async connection => {
+      // Read without a transaction: no row lock is held while Xero is called.
+      const {rows: [order]} = await connection.query('SELECT *, created_on::text AS invoice_date FROM orders WHERE id=$1', [id]);
+      if (!order) throw new Error('Unknown order');
       if (order.xero_invoice_id) return order.xero_invoice_id;
-      const {rows} = await db.query('SELECT * FROM order_lines WHERE order_id=$1 ORDER BY position',[id]);
+      const {rows} = await connection.query('SELECT * FROM order_lines WHERE order_id=$1 ORDER BY position',[id]);
       const invoice = await this.xero.invoice(id,order.customer_id,order.invoice_date,rows.map(line => ({
         Description: line.sku, Quantity: line.qty, UnitAmount: line.unit_price_ex_gst_cents / 100,
         AccountCode: this.accounts.sales, TaxType: 'OUTPUT',
       })));
       if (!invoice?.InvoiceID || !['AUTHORISED','PAID'].includes(invoice.Status)) throw new Error('Invalid Xero invoice');
-      await db.query(`UPDATE orders SET xero_invoice_id=$2,status=$3,subtotal_cents=$4,tax_cents=$5,
+      await connection.query(`UPDATE orders SET xero_invoice_id=$2,status=$3,subtotal_cents=$4,tax_cents=$5,
         total_cents=$6,amount_due_cents=$7,amount_paid_cents=$8 WHERE id=$1`,
         [id,invoice.InvoiceID,invoice.Status,cents(invoice.SubTotal),cents(invoice.TotalTax),cents(invoice.Total),
           cents(invoice.AmountDue),cents(invoice.AmountPaid ?? 0)]);
@@ -105,10 +123,7 @@ export class Ledger {
 
   private async settle(id: string, amount: number, kind: 'payment' | 'credit') {
     if (!Number.isSafeInteger(amount) || amount <= 0) throw new Error('Invalid amount');
-    const connection = await this.pool.connect();
-    let unlocked = false;
-    try {
-      await connection.query('SELECT pg_advisory_lock(hashtextextended($1, 0))', [id]);
+    await this.exclusive(id, async connection => {
       const operation = await this.transaction(async db => {
         const order = await this.lockOrder(db,id);
         if (!order.xero_invoice_id || amount > Number(order.amount_due_cents)) throw new Error('Insufficient invoice balance');
@@ -121,27 +136,24 @@ export class Ledger {
         await db.query('INSERT INTO pending_settlements(order_id,id,kind,amount_cents) VALUES ($1,$2,$3,$4)',[id,key,kind,amount]);
         return key;
       }, connection);
+      // The outbox row is committed; call Xero with no transaction open and no row lock held.
+      const {rows: [order]} = await connection.query('SELECT customer_id, xero_invoice_id FROM orders WHERE id=$1',[id]);
+      const {rows} = await connection.query('SELECT effective_date::text AS date FROM pending_settlements WHERE id=$1',[operation]);
+      if (!rows.length) return;
+      if (kind === 'payment') {
+        await this.xero.payment(operation,order.xero_invoice_id,amount/100,rows[0].date,this.accounts.bank);
+      } else {
+        await this.xero.credit(operation,order.customer_id,order.xero_invoice_id,amount/100,rows[0].date,this.accounts.sales);
+      }
       await this.transaction(async db => {
-        const order = await this.lockOrder(db,id);
-        const {rows} = await db.query('SELECT effective_date::text AS date FROM pending_settlements WHERE id=$1',[operation]);
-        if (!rows.length) return;
-        if (kind === 'payment') {
-          await this.xero.payment(operation,order.xero_invoice_id,amount/100,rows[0].date,this.accounts.bank);
-        } else {
-          await this.xero.credit(operation,order.customer_id,order.xero_invoice_id,amount/100,rows[0].date,this.accounts.sales);
-        }
+        await this.lockOrder(db,id);
         await db.query(`UPDATE orders SET amount_due_cents=amount_due_cents-$2,
           amount_paid_cents=amount_paid_cents+$3, credited_cents=credited_cents+$4,
           status=CASE WHEN amount_due_cents=$2 THEN 'PAID' ELSE status END WHERE id=$1`,
           [id,amount,kind === 'payment' ? amount : 0,kind === 'credit' ? amount : 0]);
         await db.query('DELETE FROM pending_settlements WHERE id=$1',[operation]);
       }, connection);
-      await connection.query('SELECT pg_advisory_unlock(hashtextextended($1, 0))', [id]);
-      unlocked = true;
-    } finally {
-      // Closing a failed session releases its advisory lock, including after a network error.
-      connection.release(!unlocked);
-    }
+    });
   }
 }
 

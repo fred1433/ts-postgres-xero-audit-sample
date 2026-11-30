@@ -17,13 +17,12 @@ it('three lines where per-line and whole-invoice rounding differ: local equals X
 
   const perLineIntegerCents = lines.reduce((s, l) => s + Math.round((l.unitPriceExGstCents * 10) / 100), 0); // 12 + 12 + 12
   const wholeInvoice = Math.round((lines.reduce((s, l) => s + l.unitPriceExGstCents, 0) * 10) / 100); // 34.5 -> 35
-  const perLineJsNumber = lines.reduce((s, l) => s + Math.round((l.unitPriceExGstCents / 100) * 0.1 * 100), 0); // 1.15*0.1*100 = 11.4999...
 
   await env.ledger.recordPayment(id, Number(local.amount_due_cents));
   const after = await env.local(id);
   await trace('R3', {
     xeroTotalTax: inv.TotalTax, localTaxCents: Number(local.tax_cents),
-    perLineIntegerCents, wholeInvoiceCents: wholeInvoice, perLineJsNumberCents: perLineJsNumber,
+    perLineIntegerCents, wholeInvoiceCents: wholeInvoice,
     afterPayment: { xero: inv.Status, local: after.status },
   });
   expect(Number(local.tax_cents)).toBe(Math.round(inv.TotalTax * 100));

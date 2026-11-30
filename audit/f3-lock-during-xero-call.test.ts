@@ -19,7 +19,7 @@ it('F3: a hung Xero call neither blocks shipping nor holds a connection forever'
     FROM pg_stat_activity
     WHERE datname = current_database() AND state = 'idle in transaction'
       AND now() - xact_start > interval '1 second'`);
-  const invoiceOutcome = await within(invoicing, 500);
+  const invoiceOutcome = await within(invoicing, 2000); // client timeout is 1 s
   await trace('F3', { shipping, invoiceOutcome, idleInTransaction: detect.rowCount });
 
   expect(shipping).toBe('shipped');

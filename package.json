@@ -5,7 +5,9 @@
   "type": "module",
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test:unit": "vitest run tests/unit"
+    "test:unit": "vitest run tests/unit",
+    "test:audit": "vitest run audit",
+    "test": "node scripts/verify.mjs"
   },
   "dependencies": {
     "pg": "^8.13.1"

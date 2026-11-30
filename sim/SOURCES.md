@@ -19,6 +19,7 @@ Each `[doc]` rule in `xero-sim.ts` comes from one of these pages. `[sim]` rules 
 | PAID | "Once the invoice has been fully paid the system will move it to the PAID status." | same |
 | Batch errors | "If you have a validation error in any of your objects you will receive a HTTP 200 status code (rather than HTTP 400) if you are using the summarizeErrors parameter" | https://developer.xero.com/documentation/api/accounting/requests-and-responses |
 | Payment cap | Amount "Must be less than or equal to the outstanding amount owing on the invoice" | https://developer.xero.com/documentation/api/accounting/payments |
+| Credit note number | CreditNoteNumber, ACCRECCREDIT: "Unique alpha numeric code identifying credit note" | https://developer.xero.com/documentation/api/accounting/creditnotes |
 | Credit note allocation | "Credit notes must have a Status of AUTHORISED to be available for allocation." "You cannot create and allocate a credit note in a single call." | https://developer.xero.com/documentation/api/accounting/creditnotes |
 
 Not found in the docs and therefore marked `[sim]`: the exact wording of validation messages, and the cap of an allocation by `RemainingCredit`.

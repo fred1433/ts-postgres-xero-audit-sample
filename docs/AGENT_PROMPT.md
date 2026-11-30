@@ -1,6 +1,8 @@
 # Prompt given to the coding agent
 
-The module in this PR was written by an AI coding agent in one unattended run (2026-11-30, about 3 minutes), from SPEC.md and the prompt below. It was committed exactly as the agent left it, before any review.
+The module in this PR was written by Codex: Codex CLI 0.170.0 (`codex exec`), model `gpt-6.2-astra`, in one unattended run on 2026-11-30 from 13:14:49 to 13:17:39 UTC, from SPEC.md and the prompt below. It was committed exactly as the agent left it, before any review.
+
+The review that followed (docs/AUDIT_REPORT.md) was done by a person working with a different AI coding assistant.
 
 ```
 Implement SPEC.md in this repository in one pass, as a pull-request-ready change.

@@ -9,7 +9,7 @@ CREATE TABLE stock (
 CREATE TABLE orders (
   id uuid PRIMARY KEY,
   customer_id text NOT NULL,
-  created_on date NOT NULL DEFAULT CURRENT_DATE,
+  created_on date NOT NULL, -- set by the module: the business date in its time zone
   shipped boolean NOT NULL DEFAULT false,
   xero_invoice_id text UNIQUE,
   status text NOT NULL DEFAULT 'UNINVOICED',
@@ -33,10 +33,20 @@ CREATE TABLE order_lines (
 );
 
 -- Keep the request identity across rollbacks after a remote write.
+-- id is the caller's operation id (the scheduler's job id), also sent to Xero as the Reference.
 CREATE TABLE pending_settlements (
   order_id uuid PRIMARY KEY REFERENCES orders,
-  id uuid NOT NULL UNIQUE,
+  id text NOT NULL UNIQUE,
   kind text NOT NULL CHECK (kind IN ('payment', 'credit')),
   amount_cents bigint NOT NULL CHECK (amount_cents > 0),
-  effective_date date NOT NULL DEFAULT CURRENT_DATE
+  effective_date date NOT NULL -- set by the module, same rule
+);
+
+-- Finished settlements, by operation id: a job run again after its COMMIT reply was lost stops here.
+CREATE TABLE settlements (
+  id text PRIMARY KEY,
+  order_id uuid NOT NULL REFERENCES orders,
+  kind text NOT NULL CHECK (kind IN ('payment', 'credit')),
+  amount_cents bigint NOT NULL CHECK (amount_cents > 0),
+  recorded_at timestamptz NOT NULL DEFAULT now()
 );

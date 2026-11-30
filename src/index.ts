@@ -19,7 +19,9 @@ function cents(value: unknown) {
 
 export class Ledger {
   constructor(private readonly pool: Pool, private readonly xero: XeroClient,
-    private readonly accounts = {sales: '200', bank: '090'}) {}
+    private readonly accounts = {sales: '200', bank: '090'},
+    // Business dates (invoice, payment) are this zone's calendar date, not the database session's.
+    private readonly timeZone = 'Australia/Melbourne') {}
 
   private async transaction<T>(work: (db: PoolClient) => Promise<T>, connection?: PoolClient) {
     const db = connection ?? await this.pool.connect();
@@ -53,7 +55,8 @@ export class Ledger {
       !Number.isSafeInteger(line.unitPriceExGstCents) || line.unitPriceExGstCents < 0)) throw new Error('Invalid order');
     return this.transaction(async db => {
       const id = randomUUID();
-      await db.query('INSERT INTO orders(id, customer_id) VALUES ($1,$2)', [id, customerId]);
+      await db.query('INSERT INTO orders(id, customer_id, created_on) VALUES ($1,$2,(now() AT TIME ZONE $3)::date)',
+        [id, customerId, this.timeZone]);
       // Reserve before inserting FK references so concurrent orders never upgrade shared row locks.
       const sorted = [...lines].sort((a,b) => compare(a.sku,b.sku) || compare(a.warehouse,b.warehouse));
       for (const line of sorted) {
@@ -118,24 +121,39 @@ export class Ledger {
     });
   }
 
-  recordPayment(id: string, amountCents: number) { return this.settle(id, amountCents, 'payment'); }
-  applyCreditNote(id: string, amountCents: number) { return this.settle(id, amountCents, 'credit'); }
+  /**
+   * `operationId` is the caller's stable id for this payment (the scheduler's job id): the same job retried
+   * passes the same id. It is the Xero Reference and the local record of a finished settlement, so a retry
+   * never posts twice, even when the reply to the local COMMIT was lost.
+   */
+  recordPayment(id: string, amountCents: number, operationId: string) { return this.settle(id, amountCents, 'payment', operationId); }
+  applyCreditNote(id: string, amountCents: number, operationId: string) { return this.settle(id, amountCents, 'credit', operationId); }
 
-  private async settle(id: string, amount: number, kind: 'payment' | 'credit') {
+  private async settle(id: string, amount: number, kind: 'payment' | 'credit', operation: string) {
     if (!Number.isSafeInteger(amount) || amount <= 0) throw new Error('Invalid amount');
+    if (typeof operation !== 'string' || !/^[A-Za-z0-9_.:-]{1,64}$/.test(operation)) throw new Error('A stable operation id is required');
     await this.exclusive(id, async connection => {
-      const operation = await this.transaction(async db => {
+      const same = (row: {order_id: string, kind: string, amount_cents: string}) =>
+        row.order_id === id && row.kind === kind && Number(row.amount_cents) === amount;
+      const todo = await this.transaction(async db => {
         const order = await this.lockOrder(db,id);
-        if (!order.xero_invoice_id || amount > Number(order.amount_due_cents)) throw new Error('Insufficient invoice balance');
+        const {rows: done} = await db.query('SELECT order_id, kind, amount_cents FROM settlements WHERE id=$1',[operation]);
+        if (done.length) {
+          if (!same(done[0])) throw new Error('Operation id already used for another settlement');
+          return false; // finished earlier, possibly by an attempt whose COMMIT reply was lost
+        }
         const {rows} = await db.query('SELECT * FROM pending_settlements WHERE order_id=$1',[id]);
         if (rows.length) {
-          if (rows[0].kind !== kind || Number(rows[0].amount_cents) !== amount) throw new Error('Another settlement is pending');
-          return rows[0].id;
+          if (rows[0].id !== operation) throw new Error('Another settlement is pending');
+          if (!same(rows[0])) throw new Error('Operation id already used for another settlement');
+          return true;
         }
-        const key = randomUUID();
-        await db.query('INSERT INTO pending_settlements(order_id,id,kind,amount_cents) VALUES ($1,$2,$3,$4)',[id,key,kind,amount]);
-        return key;
+        if (!order.xero_invoice_id || amount > Number(order.amount_due_cents)) throw new Error('Insufficient invoice balance');
+        await db.query(`INSERT INTO pending_settlements(order_id,id,kind,amount_cents,effective_date)
+          VALUES ($1,$2,$3,$4,(now() AT TIME ZONE $5)::date)`,[id,operation,kind,amount,this.timeZone]);
+        return true;
       }, connection);
+      if (!todo) return;
       // The outbox row is committed; call Xero with no transaction open and no row lock held.
       const {rows: [order]} = await connection.query('SELECT customer_id, xero_invoice_id FROM orders WHERE id=$1',[id]);
       const {rows} = await connection.query('SELECT effective_date::text AS date FROM pending_settlements WHERE id=$1',[operation]);
@@ -151,6 +169,7 @@ export class Ledger {
           amount_paid_cents=amount_paid_cents+$3, credited_cents=credited_cents+$4,
           status=CASE WHEN amount_due_cents=$2 THEN 'PAID' ELSE status END WHERE id=$1`,
           [id,amount,kind === 'payment' ? amount : 0,kind === 'credit' ? amount : 0]);
+        await db.query('INSERT INTO settlements(id,order_id,kind,amount_cents) VALUES ($1,$2,$3,$4)',[operation,id,kind,amount]);
         await db.query('DELETE FROM pending_settlements WHERE id=$1',[operation]);
       }, connection);
     });

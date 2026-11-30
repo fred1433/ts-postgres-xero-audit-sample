@@ -64,9 +64,12 @@ it('recovers a remotely committed invoice and applies a payment and allocated cr
   const id = await api.placeOrder('buyer',[line]);
   await expect(api.invoiceOrder(id)).rejects.toThrow('503');
   expect(await Promise.all([api.invoiceOrder(id),api.invoiceOrder(id)])).toEqual(['inv','inv']);
-  await api.recordPayment(id,600);
-  await api.applyCreditNote(id,500);
-  await expect(api.recordPayment(id,1)).rejects.toThrow('balance');
+  await api.recordPayment(id,600,'job-1');
+  await api.applyCreditNote(id,500,'job-2');
+  await expect(api.recordPayment(id,1,'job-3')).rejects.toThrow('balance');
+  await api.recordPayment(id,600,'job-1'); // the same job again: already recorded, nothing sent
+  await expect(api.recordPayment(id,700,'job-1')).rejects.toThrow('already used');
+  await expect(api.recordPayment(id,1,'')).rejects.toThrow('operation id');
   expect(invoices).toHaveLength(1);
   expect(keys.every(Boolean)).toBe(true);
   expect((await pool.query('SELECT * FROM orders WHERE id=$1',[id])).rows[0]).toMatchObject({
